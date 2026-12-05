@@ -7,7 +7,7 @@ metadata:
 webhooks:
   - name: platform-as-code.crd-binding.v1
     sideEffects: "None"
-    admissionReviewVersions: ["v1"]
+    admissionReviewVersions: ["v1", "v1beta1"]
     clientConfig:
       service:
         name: crd-hook-service
