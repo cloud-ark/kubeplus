@@ -33,20 +33,20 @@ crd_registration_helper = _load_helper()
 
 class TestCRDRegistrationHelper(unittest.TestCase):
 
-    def test_flatten_null_value_is_nullable_string(self):
-        """Properties whose default is null are registered as nullable strings."""
-        values = yaml.safe_load("image: nginx\nstorageClass: null\nempty:\nnested:\n  token: null\n")
+    def test_flatten_null_value_accepts_any_type(self):
+        """Properties whose default is null accept a value of any type."""
+        values = yaml.safe_load("image: nginx\nstorageClass: null\nempty:\nupdateStrategy:\n  rollingUpdate: null\n")
         flattened = {}
         types_dict = {}
         crd_registration_helper.flatten(values, flattened, types_dict)
 
-        nullable_string = {"type": "string", "nullable": True}
+        any_type = {"nullable": True, "x-kubernetes-preserve-unknown-fields": True}
         self.assertEqual(types_dict["image"], {"type": "string"})
-        self.assertEqual(types_dict["storageClass"], nullable_string)
-        self.assertEqual(types_dict["empty"], nullable_string)
-        self.assertEqual(types_dict["nested"]["properties"]["token"], nullable_string)
+        self.assertEqual(types_dict["storageClass"], any_type)
+        self.assertEqual(types_dict["empty"], any_type)
+        self.assertEqual(types_dict["updateStrategy"]["properties"]["rollingUpdate"], any_type)
         self.assertIsNone(flattened["storageClass"])
-        self.assertIsNone(flattened["nested.token"])
+        self.assertIsNone(flattened["updateStrategy.rollingUpdate"])
 
     @patch.object(crd_registration_helper, "run_command")
     def test_download_and_untar_chart_uses_argument_lists(self, mock_run_command):

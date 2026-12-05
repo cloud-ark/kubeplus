@@ -490,10 +490,11 @@ def flatten(yaml_contents, flattened, types_dict, prefix=''):
             types_dict[key] = {'type': 'number'}
         elif value is None:
             # A null default (e.g. "key: null" or "key:") carries no type
-            # information. Register it as a nullable string so that the
-            # property is not rejected as unknown, and null stays valid.
+            # information; the actual value may be an object, a string or a
+            # number. Leave the type unset and preserve unknown fields so that
+            # any value is accepted (kubectl explain shows it as <Object>).
             flattened[prefix + key] = None
-            types_dict[key] = {'type': 'string', 'nullable': True}
+            types_dict[key] = {'nullable': True, 'x-kubernetes-preserve-unknown-fields': True}
         if isinstance(value, dict):
             prop_dict = {'type': 'object'}
             types_dict[key] = prop_dict
