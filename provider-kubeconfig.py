@@ -416,6 +416,16 @@ class KubeconfigGenerator(object):
                 ruleGroup10b["resourceNames"] = resourceNames10b
                 ruleGroup10b["verbs"] = verbsGroup10b
 
+                # AdmissionRegistration - storage isolation policy and binding of an instance
+                ruleGroup10c = {}
+                apiGroup10c = ["admissionregistration.k8s.io"]
+                resourceGroup10c = ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
+                verbsGroup10c = ["get", "list", "create", "patch", "delete"]
+
+                ruleGroup10c["apiGroups"] = apiGroup10c
+                ruleGroup10c["resources"] = resourceGroup10c
+                ruleGroup10c["verbs"] = verbsGroup10c
+
                 # APIExtension
                 ruleGroup11 = {}
                 apiGroup11 = ["apiextensions.k8s.io"]
@@ -502,6 +512,7 @@ class KubeconfigGenerator(object):
                 ruleList.append(ruleGroup9)
                 ruleList.append(ruleGroup10a)
                 ruleList.append(ruleGroup10b)
+                ruleList.append(ruleGroup10c)
                 ruleList.append(ruleGroup11)
                 ruleList.append(ruleGroup12)
                 ruleList.append(ruleGroup13)

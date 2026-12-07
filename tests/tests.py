@@ -194,6 +194,58 @@ class TestKubePlus(unittest.TestCase):
         self.assertTrue(
             'If quota is specified, specify all four values: requests.cpu, requests.memory, limits.cpu, limits.memory' in err)
 
+    def test_storage_isolation_annotation(self):
+        provider = '../kubeplus-saas-provider.json'
+
+        hs1_name, hs1_file = TestKubePlus._process_template("template-manifests/hello-world-hs1-storage-isolation.yaml")
+        policy_cmd = f"kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding kubeplus-storageclass-allowlist-{hs1_name} -o name --ignore-not-found"
+
+        def create_pvc(storage_class, size):
+            pvc = {"apiVersion": "v1", "kind": "PersistentVolumeClaim",
+                   "metadata": {"name": "test-pvc", "namespace": hs1_name},
+                   "spec": {"accessModes": ["ReadWriteOnce"], "storageClassName": storage_class,
+                            "resources": {"requests": {"storage": size}}}}
+            with NamedTemporaryFile(mode='w+', suffix='.yaml', delete=False) as fp:
+                yaml.dump(pvc, fp)
+                TestKubePlus.tmp_files.append(fp.name)
+            return TestKubePlus.run_command(f"kubectl create -f {fp.name} --dry-run=server")
+
+        def wait_for(run, check):
+            for _ in range(30):
+                out, err = run()
+                if check(out, err):
+                    break
+                time.sleep(2)
+            return out, err
+
+        self.setup_example_hello_world(hs1_file, provider)
+
+        try:
+            # ResourceQuota entries are scoped to the single allowed StorageClass
+            cmd = f"kubectl get resourcequota helloworldservice-{hs1_name} -n {hs1_name} -o json"
+            out, err = wait_for(lambda: TestKubePlus.run_command(cmd), lambda out, err: out != "")
+            self.assertNotEqual(out, "", "ResourceQuota not created: " + err)
+            hard = json.loads(out)["spec"]["hard"]
+            self.assertEqual(hard["standard.storageclass.storage.k8s.io/requests.storage"], "10Gi")
+            self.assertEqual(hard["standard.storageclass.storage.k8s.io/persistentvolumeclaims"], "5")
+
+            # A StorageClass outside the allow-list is rejected. A new policy takes a few seconds to be enforced.
+            out, err = wait_for(lambda: create_pvc("not-allowed", "1Gi"), lambda out, err: "StorageClass not allowed" in err)
+            self.assertTrue("StorageClass not allowed for KubePlus instance " + hs1_name in err)
+
+            # A claim over maxRequestGB is rejected by the ResourceQuota
+            out, err = create_pvc("standard", "15Gi")
+            self.assertTrue("exceeded quota" in err)
+
+            out, err = create_pvc("standard", "5Gi")
+            self.assertTrue("created" in out)
+        finally:
+            self.cleanup_example_hello_world(hs1_file, provider)
+
+        # The policy and binding are cluster-scoped; they are removed with the instance.
+        out, err = wait_for(lambda: TestKubePlus.run_command(policy_cmd), lambda out, err: out.strip() == "")
+        self.assertEqual(out.strip(), "")
+
     def test_license_plugin(self):
         if not TestKubePlus._is_kubeplus_running():
             print("KubePlus is not running. Deploy KubePlus and then run tests")
