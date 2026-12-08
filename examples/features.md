@@ -45,6 +45,8 @@ The limits are added to the instance's `ResourceQuota`. If exactly one class is 
 otherwise they apply to the namespace as a whole. An instance with a malformed annotation is rejected, and an instance
 without the annotation is not restricted. The annotation is read when the instance is created.
 
+Only the Provider can set the annotation. A request from any other user that adds, changes or removes it is rejected.
+
 ## Licensing
 
 A License can be defined for a `Kind`. A license can have a specific expiry date, or it can limit

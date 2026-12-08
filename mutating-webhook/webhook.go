@@ -1444,6 +1444,18 @@ func handleCustomAPIs(ar *v1.AdmissionReview, httpMethod string) *v1.AdmissionRe
 		fmt.Printf("Overrides:%s\n", overrides)
 		fmt.Printf("HTTP method:%v\n", httpMethod)
 
+		// The storage isolation annotation can only be set or changed by Provider.
+		if !strings.Contains(req.UserInfo.Username, "kubeplus-saas-provider") {
+			oldPolicy, _ := jsonparser.GetString(req.OldObject.Raw, "metadata", "annotations", "kubeplus.io/storage-isolation")
+			if annotations1["kubeplus.io/storage-isolation"] != oldPolicy {
+				return &v1.AdmissionResponse{
+					Result: &metav1.Status{
+						Message: "kubeplus.io/storage-isolation annotation can only be set by Provider.",
+					},
+				}
+			}
+		}
+
 		// Check license
 		if httpMethod == "CREATE" {
 			license_ok := CheckLicense(kind, webhook_namespace)

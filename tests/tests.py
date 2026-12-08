@@ -239,6 +239,15 @@ class TestKubePlus(unittest.TestCase):
 
             out, err = create_pvc("standard", "5Gi")
             self.assertTrue("created" in out)
+
+            # Only Provider can set or change the annotation; the default kubeconfig is not the Provider's.
+            hs2_name, hs2_file = TestKubePlus._process_template("template-manifests/hello-world-hs1-storage-isolation.yaml")
+            out, err = TestKubePlus.run_command(f"kubectl create -f {hs2_file}")
+            self.assertTrue("annotation can only be set by Provider" in err)
+
+            cmd = f"kubectl annotate helloworldservice {hs1_name} kubeplus.io/storage-isolation-"
+            out, err = TestKubePlus.run_command(cmd)
+            self.assertTrue("annotation can only be set by Provider" in err)
         finally:
             self.cleanup_example_hello_world(hs1_file, provider)
 
