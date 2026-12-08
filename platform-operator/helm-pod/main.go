@@ -828,6 +828,9 @@ func deployChart(request *restful.Request, response *restful.Response) {
 			return
 		}
 	}
+	if dryrun == "" {
+		reapplyStorageIsolation(platformWorkflowName, customresource, namespace, storagePolicy)
+	}
 	fmt.Printf("PlatformWorkflowName:%s\n", platformWorkflowName)
 	fmt.Printf("Custom Resource:%s\n", customresource)
 	fmt.Printf("Resource Composition:%s\n", platformWorkflowName)
@@ -1109,6 +1112,36 @@ func getStorageIsolationPolicy(platformWorkflowName, customresource string) stri
 	}
 	json.Unmarshal(rawBytes, &instance)
 	return instance.Metadata.Annotations["kubeplus.io/storage-isolation"]
+}
+
+// Re-applies storage isolation if the annotation of an existing instance is being changed or removed.
+// The instance stored in the cluster still has the earlier value of the annotation.
+func reapplyStorageIsolation(platformWorkflowName, customresource, namespace, storagePolicy string) {
+	config, err := rest.InClusterConfig()
+	if err != nil {
+		return
+	}
+	sampleclientset := platformworkflowclientset.NewForConfigOrDie(config)
+	platformWorkflow, err := sampleclientset.WorkflowsV1alpha1().ResourceCompositions(KUBEPLUS_NAMESPACE).Get(context.Background(), platformWorkflowName, metav1.GetOptions{})
+	if err != nil {
+		return
+	}
+	resource := platformWorkflow.Spec.NewResource.Resource
+	res := schema.GroupVersionResource{Group: resource.Group, Version: resource.Version, Resource: resource.Plural}
+	obj, err := dynamicClient.Resource(res).Namespace(namespace).Get(context.Background(), customresource, metav1.GetOptions{})
+	if err != nil {
+		// The instance is being created; storage isolation is applied after the Helm release is installed.
+		return
+	}
+	if obj.GetAnnotations()["kubeplus.io/storage-isolation"] == storagePolicy {
+		return
+	}
+	targetNS := namespace
+	if namespace == KUBEPLUS_NAMESPACE {
+		targetNS = customresource
+	}
+	releaseName := strings.ToLower(resource.Kind) + "-" + customresource
+	go applyStorageIsolation(targetNS, releaseName, customresource, storagePolicy, "")
 }
 
 func applyStorageIsolation(targetNS, helmRelease, instance, storagePolicy, dryrun string) string {

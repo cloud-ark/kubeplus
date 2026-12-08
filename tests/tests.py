@@ -248,6 +248,20 @@ class TestKubePlus(unittest.TestCase):
             cmd = f"kubectl annotate helloworldservice {hs1_name} kubeplus.io/storage-isolation-"
             out, err = TestKubePlus.run_command(cmd)
             self.assertTrue("annotation can only be set by Provider" in err)
+
+            # A change to the annotation by Provider is applied to the instance
+            annotate = f"kubectl annotate --overwrite helloworldservice {hs1_name} --kubeconfig={provider} kubeplus.io/storage-isolation"
+            out, err = TestKubePlus.run_command(annotate + "='{\"maxRequestGB\": 0}'")
+            self.assertTrue("maxRequestGB must be a positive integer" in err)
+
+            TestKubePlus.run_command(annotate + "='{\"allowedClasses\": [\"standard\"], \"maxRequestGB\": 20}'")
+            out, err = wait_for(lambda: create_pvc("standard", "15Gi"), lambda out, err: "created" in out)
+            self.assertTrue("created" in out)
+
+            # Removing the annotation removes the limits and the policy
+            TestKubePlus.run_command(annotate + "-")
+            out, err = wait_for(lambda: create_pvc("not-allowed", "30Gi"), lambda out, err: "created" in out)
+            self.assertTrue("created" in out)
         finally:
             self.cleanup_example_hello_world(hs1_file, provider)
 
