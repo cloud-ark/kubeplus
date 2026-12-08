@@ -28,6 +28,8 @@ import (
 
 	platformworkflowclientset "github.com/cloud-ark/kubeplus/platform-operator/pkg/generated/clientset/versioned"
 	platformworkflowv1alpha1 "github.com/cloud-ark/kubeplus/platform-operator/pkg/apis/workflowcontroller/v1alpha1"
+
+	"github.com/cloud-ark/kubeplus/mutating-webhook/nodeisolation"
 )
 
 type WebhookServer struct {
@@ -1531,6 +1533,22 @@ func handleCustomAPIs(ar *v1.AdmissionReview, httpMethod string) *v1.AdmissionRe
 			}
 		}
 
+		// Validate the node-isolation annotation here and pass helmer a normalized copy.
+		// The instance isn't saved yet, so helmer can't read it from the API server.
+		nodeIsolation := ""
+		if rawIsolation, ok := annotations1[nodeisolation.InstanceAnnotation]; ok {
+			isoSpec, isoErr := nodeisolation.ParseSpec(rawIsolation)
+			if isoErr != nil {
+				msg := fmt.Sprintf("Invalid %s annotation: %s\n", nodeisolation.InstanceAnnotation, isoErr.Error())
+				return &v1.AdmissionResponse{
+					Result: &metav1.Status{
+						Message: msg,
+					},
+				}
+			}
+			normalized, _ := json.Marshal(isoSpec)
+			nodeIsolation = string(normalized)
+		}
 
 		var sampleclientset platformworkflowclientset.Interface
 		sampleclientset = platformworkflowclientset.NewForConfigOrDie(config)
@@ -1582,7 +1600,7 @@ func handleCustomAPIs(ar *v1.AdmissionReview, httpMethod string) *v1.AdmissionRe
         	fp.Close()
 
 		deploymentStatus := QueryDeployEndpoint(platformWorkflowName, crname, namespace, overrides, cpu_requests_q,
-	                           cpu_limits_q, mem_requests_q, mem_limits_q, labels, sourceKind, sourceKindPlural)
+	                           cpu_limits_q, mem_requests_q, mem_limits_q, labels, sourceKind, sourceKindPlural, nodeIsolation)
 
 
 		if string(deploymentStatus) != "" {

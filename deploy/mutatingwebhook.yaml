@@ -29,3 +29,24 @@ webhooks:
         apiGroups: ["workflows.kubeplus", "platformapi.kubeplus"]
         apiVersions: ["v1alpha1"]
         resources: ["resourcepolicies", "resourcecompositions", "resourcemonitors", "resourceevents","*"]
+  - name: node-isolation.kubeplus.io
+    sideEffects: "None"
+    admissionReviewVersions: ["v1"]
+    failurePolicy: Ignore
+    namespaceSelector:
+      matchExpressions:
+      - key: "kubeplus.io/node-isolation-enabled"
+        operator: "In"
+        values: ["true"]
+    clientConfig:
+      service:
+        name: crd-hook-service
+        namespace: default
+        path: "/mutate-node-isolation"
+      caBundle: ${CA_BUNDLE}
+    rules:
+      - operations: ["CREATE"]
+        apiGroups: [""]
+        apiVersions: ["v1"]
+        resources: ["pods"]
+        scope: "Namespaced"
