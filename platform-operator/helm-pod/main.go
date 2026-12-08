@@ -35,6 +35,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/remotecommand"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	platformworkflowclientset "github.com/cloud-ark/kubeplus/platform-operator/pkg/generated/clientset/versioned"
 	//platformworkflowv1alpha1 "github.com/cloud-ark/kubeplus/platform-operator/pkg/apis/workflowcontroller/v1alpha1"
 )
@@ -44,6 +45,12 @@ type fileSpec struct {
 	PodName      string
 	File         string
 }
+
+// Must match mutating-webhook/nodeisolation (helmer is a separate module and can't import it)
+const (
+	nodeIsolationEnabledLabel       = "kubeplus.io/node-isolation-enabled"
+	nodeIsolationResolvedAnnotation = "kubeplus.io/node-isolation-resolved"
+)
 
 type kindDetails struct {
 	Kind string
@@ -808,6 +815,7 @@ func deployChart(request *restful.Request, response *restful.Response) {
 	labels := request.QueryParameter("labels")
 	sourceKind := request.QueryParameter("sourceKind")
 	sourceKindPlural := request.QueryParameter("sourceKindPlural")
+	nodeIsolation := request.QueryParameter("nodeIsolation")
 	if err != nil {
 		fmt.Printf("Error encountered in decoding overrides:%v\n", err)
 		fmt.Printf("Not continuing...")
@@ -823,6 +831,7 @@ func deployChart(request *restful.Request, response *restful.Response) {
 	fmt.Printf("Labels:%s\n", labels)
 	fmt.Printf("Source Kind:%s\n", sourceKind)
 	fmt.Printf("Source Kind Plural:%s\n", sourceKindPlural)
+	fmt.Printf("Node isolation:%s\n", nodeIsolation)
 
 	if labels != "" {
 
@@ -922,14 +931,15 @@ func deployChart(request *restful.Request, response *restful.Response) {
 					getNSCmd := ""
 					doHelmInstall := true
 					doHelmUpgrade := false
-					getNSSuccess := false 
+					getNSSuccess := false
+					createdNS := false
 					if namespace == KUBEPLUS_NAMESPACE {
 						getNSCmd = "./root/kubectl get ns " + customresource
 						getNSSuccess, execOutput = executeExecCall(cmdRunnerPod, getNSCmd)
 						fmt.Printf("Output of kubectl get ns:%v\n", execOutput)
 						if !getNSSuccess {
 							createNSCmd = "./root/kubectl create ns " + customresource
-							_, execOutput = executeExecCall(cmdRunnerPod, createNSCmd)
+							createdNS, execOutput = executeExecCall(cmdRunnerPod, createNSCmd)
 							fmt.Printf("Output of Create NS Cmd:%v\n", execOutput)
 						} else {
 							fmt.Printf("NS " + customresource + " exists. Performing Helm upgrade.")
@@ -949,6 +959,20 @@ func deployChart(request *restful.Request, response *restful.Response) {
 					fmt.Printf("Label NS Cmd:%v\n", labelNSCmd)
 					_, execOutput = executeExecCall(cmdRunnerPod, labelNSCmd)
 					fmt.Printf("Output of Label NS Cmd:%v\n", execOutput)
+
+					// Label the NS before helm install, otherwise the first Pods skip the node-isolation webhook
+					if nodeIsolation != "" {
+						if isoErr := applyNodeIsolation(targetNSName, nodeIsolation); isoErr != nil {
+							fmt.Printf("Error applying node isolation to namespace %s: %v\n", targetNSName, isoErr)
+							// Don't install without isolation; clean up the NS like a failed helm install does
+							if createdNS {
+								delErr := kubeClient.CoreV1().Namespaces().Delete(context.Background(), targetNSName, metav1.DeleteOptions{})
+								fmt.Printf("Delete NS after node isolation failure, error:%v\n", delErr)
+							}
+							response.Write([]byte("Could not apply node isolation to namespace " + targetNSName + ": " + isoErr.Error()))
+							return
+						}
+					}
 
 					// Install the Helm chart in the namespace that is created for that instance
 					helmInstallCmd := "helm install " + releaseName + " ./" + parsedChartName  + " -f " + overRidesFile + " -n " + targetNSName
@@ -1002,6 +1026,31 @@ func deployChart(request *restful.Request, response *restful.Response) {
 	}
 	// Everything went fine
 	response.Write([]byte(string("")))
+}
+
+// Label and annotation go in one merge patch so the webhook never sees the label without the annotation.
+// Uses client-go instead of kubectl because executeExecCall splits on whitespace, which breaks the JSON.
+func applyNodeIsolation(namespace, nodeIsolation string) error {
+	if !json.Valid([]byte(nodeIsolation)) {
+		return fmt.Errorf("node isolation value is not valid JSON")
+	}
+	patch := map[string]interface{}{
+		"metadata": map[string]interface{}{
+			"labels": map[string]string{
+				nodeIsolationEnabledLabel: "true",
+			},
+			"annotations": map[string]string{
+				nodeIsolationResolvedAnnotation: nodeIsolation,
+			},
+		},
+	}
+	patchBytes, err := json.Marshal(patch)
+	if err != nil {
+		return err
+	}
+	_, err = kubeClient.CoreV1().Namespaces().Patch(context.Background(), namespace,
+		types.MergePatchType, patchBytes, metav1.PatchOptions{})
+	return err
 }
 
 func runHelmInstallUpgrade(cmdRunnerPod, cmd, helmInstallCmd, releaseNameInCmd, kind, group, version, plural, customresource, crObjNamespace, targetNSName, cpu_req, cpu_lim, mem_req, mem_lim, sourceKind, sourceKindPlural string) {

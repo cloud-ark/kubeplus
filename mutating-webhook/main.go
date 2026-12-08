@@ -12,6 +12,8 @@ import (
 
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+
+	"github.com/cloud-ark/kubeplus/mutating-webhook/nodeisolation"
 )
 
 var (
@@ -33,6 +35,11 @@ func main() {
 		panic(err)
 	}
 	kubeClient = kubernetes.NewForConfigOrDie(cfg)
+
+	// In-memory cache of node-isolated Namespaces for the Pod webhook
+	stopCh := make(chan struct{})
+	nsCache := nodeisolation.NewNamespaceCache(kubeClient)
+	nsCache.Start(stopCh)
 
 	// fmt.Println(kubeClient.CoreV1().Pods("Default").Get("cluster1-mysql-0", metav1.GetOptions{}))
 
@@ -82,6 +89,7 @@ func main() {
 	// define http server and server handler
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mutate", whsvr.serve)
+	mux.HandleFunc(nodeisolation.Path, nodeisolation.NewHandler(nsCache))
 	whsvr.server.Handler = mux
 
 	// start webhook server in new routine
@@ -99,5 +107,6 @@ func main() {
 	<-signalChan
 
 	fmt.Println("Got OS shutdown signal, shutting down webhook server gracefully...")
+	close(stopCh)
 	whsvr.server.Shutdown(context.Background())
 }
