@@ -48,6 +48,9 @@ are updated. If it is removed, they are removed.
 
 Only the Provider can set the annotation. A request from any other user that adds, changes or removes it is rejected.
 
+KubePlus does not check the StorageClasses that a chart refers to when a `ResourceComposition` is created. To keep an
+instance from using a StorageClass, for example one whose reclaim policy is `Retain`, leave it out of `allowedClasses`.
+
 ## Licensing
 
 A License can be defined for a `Kind`. A license can have a specific expiry date, or it can limit

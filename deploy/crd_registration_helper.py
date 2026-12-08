@@ -974,11 +974,6 @@ def dryrunchart():
         chartStatus = "KubePlus does not have the following permissions required by the Chart. Use provider-kubeconfig.py to add the missing permissions.\n"
         chartStatus = chartStatus + str(missing_perms_json_obj)
 
-    # Check storage class used by pvc; the reclaim policy needs to be delete
-    storage_classes = []
-    pvc_count = 0
-    storage_classname_count = 0
-
     kinds = []
     for line in out.split("\n"):
         line = line.strip()
@@ -988,34 +983,7 @@ def dryrunchart():
             kind = parts[1].strip()
             if kind != '' and kind != "":
                 kinds.append(kind)
-        if 'PersistentVolumeClaim' in line:
-            pvc_count = pvc_count + 1
-        if 'storageClassName' in line:
-            storage_classname_count = storage_classname_count + 1
-            parts = line.split(":")
-            storage_class = parts[1].strip()
-            app.logger.info("Storage class:" + storage_class)
-            if storage_class not in storage_classes and storage_class != '' and storage_class != "":
-                storage_classes.append(storage_class)
-    if storage_classname_count < pvc_count: # this means there is a pvc with no storageClassName explicitly specified
-        if 'standard' not in storage_classes:# it means the pvc defaults to the 'default' storageClassName; so add that.
-            storage_classes.append('standard')
-    app.logger.info("Storage classes:" + str(storage_classes))
     app.logger.info("Kinds:" + str(kinds))
-
-    for storageClass in storage_classes:
-        cmd = ["kubectl", "get", "storageclass", storageClass, "-o", "json"]
-        out, err = run_command(cmd)
-        try:
-            json_obj = json.loads(out)
-            if 'reclaimPolicy' in json_obj:
-                reclaim_policy = json_obj['reclaimPolicy']
-                app.logger.info("Reclaim policy:" + reclaim_policy)
-                if reclaim_policy.lower() != "delete":
-                    chartStatus = "Storage class with reclaim policy " + reclaim_policy + " not allowed."
-                    break
-        except Exception as e:
-            app.logger.info(str(e))
 
     # Check if chart contains Namespace object; Namespace object is not allowed in the chart.
     if 'Namespace' in kinds:

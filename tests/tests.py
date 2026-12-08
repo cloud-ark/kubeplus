@@ -165,23 +165,6 @@ class TestKubePlus(unittest.TestCase):
         # print("Err:" + err)
         self.assertTrue('Namespace object is not allowed in the chart' in err)
 
-    def test_create_res_comp_for_chart_with_shared_storage(self):
-        if not TestKubePlus._is_kubeplus_running():
-            print("KubePlus is not running. Deploy KubePlus and then run tests")
-            sys.exit(0)
-
-        cmd = "kubectl create -f storage-class-fast.yaml"
-        TestKubePlus.run_command(cmd)
-
-        cmd = "kubectl create -f storage-isolation/wordpress-service-composition.yaml --kubeconfig=../kubeplus-saas-provider.json"
-        out, err = TestKubePlus.run_command(cmd)
-        # print("Out:" + out)
-        # print("Err:" + err)
-        self.assertTrue('Storage class with reclaim policy Retain not allowed' in err)
-
-        cmd = "kubectl delete -f storage-class-fast.yaml"
-        TestKubePlus.run_command(cmd)
-
     def test_create_res_comp_with_incomplete_resource_quota(self):
         if not TestKubePlus._is_kubeplus_running():
             print("KubePlus is not running. Deploy KubePlus and then run tests")
