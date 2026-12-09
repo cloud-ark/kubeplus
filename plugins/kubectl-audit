@@ -1,0 +1,60 @@
+#!/bin/bash
+
+print_help () {
+    echo "NAME"
+    echo "        kubectl audit"
+    echo ""
+    echo "SYNOPSIS"
+    echo "        kubectl audit [<Kind>] <Instance> -l <Absolute path to audit log file>"
+    echo ""
+    echo "DESCRIPTION"
+    echo "        kubectl audit shows the actions (create/update/delete...) performed on an application instance,"
+    echo "        by reading the Kubernetes audit log."
+    echo "        Kind is optional. If given, only events for that Kind are shown."
+    echo "        The -l option (path to the audit log file) is required."
+    exit 0
+}
+
+# Positional arguments are everything before the first option
+args=()
+while [[ $# -gt 0 && "$1" != -* ]]; do
+  args+=("$1")
+  shift
+done
+
+kind=""
+instance=""
+if (( ${#args[@]} == 1 )); then
+  instance=${args[0]}
+elif (( ${#args[@]} == 2 )); then
+  kind=${args[0]}
+  instance=${args[1]}
+else
+  print_help
+fi
+
+auditlog=""
+
+while getopts ":l:" opt; do
+  case ${opt} in
+    l )
+      auditlog=$OPTARG;;
+    ? )
+      echo "Invalid option: ${1} " 1>&2
+      print_help
+      exit 0
+      ;;
+  esac
+done
+
+if [ -z "$auditlog" ]; then
+  echo "Audit log location not specified. Use -l <Absolute path to audit log file>."
+  exit 0
+fi
+
+if [ ! -f "$auditlog" ]; then
+  echo "Audit log $auditlog does not exist."
+  exit 0
+fi
+
+python3 /$KUBEPLUS_HOME/plugins/audit.py "$kind" "$instance" "$auditlog"
