@@ -1,5 +1,6 @@
 import sys
 import json
+import re
 import subprocess
 import sys
 import os
@@ -973,11 +974,6 @@ def dryrunchart():
         chartStatus = "KubePlus does not have the following permissions required by the Chart. Use provider-kubeconfig.py to add the missing permissions.\n"
         chartStatus = chartStatus + str(missing_perms_json_obj)
 
-    # Check storage class used by pvc; the reclaim policy needs to be delete
-    storage_classes = []
-    pvc_count = 0
-    storage_classname_count = 0
-
     kinds = []
     for line in out.split("\n"):
         line = line.strip()
@@ -987,34 +983,7 @@ def dryrunchart():
             kind = parts[1].strip()
             if kind != '' and kind != "":
                 kinds.append(kind)
-        if 'PersistentVolumeClaim' in line:
-            pvc_count = pvc_count + 1
-        if 'storageClassName' in line:
-            storage_classname_count = storage_classname_count + 1
-            parts = line.split(":")
-            storage_class = parts[1].strip()
-            app.logger.info("Storage class:" + storage_class)
-            if storage_class not in storage_classes and storage_class != '' and storage_class != "":
-                storage_classes.append(storage_class)
-    if storage_classname_count < pvc_count: # this means there is a pvc with no storageClassName explicitly specified
-        if 'standard' not in storage_classes:# it means the pvc defaults to the 'default' storageClassName; so add that.
-            storage_classes.append('standard')
-    app.logger.info("Storage classes:" + str(storage_classes))
     app.logger.info("Kinds:" + str(kinds))
-
-    for storageClass in storage_classes:
-        cmd = ["kubectl", "get", "storageclass", storageClass, "-o", "json"]
-        out, err = run_command(cmd)
-        try:
-            json_obj = json.loads(out)
-            if 'reclaimPolicy' in json_obj:
-                reclaim_policy = json_obj['reclaimPolicy']
-                app.logger.info("Reclaim policy:" + reclaim_policy)
-                if reclaim_policy.lower() != "delete":
-                    chartStatus = "Storage class with reclaim policy " + reclaim_policy + " not allowed."
-                    break
-        except Exception as e:
-            app.logger.info(str(e))
 
     # Check if chart contains Namespace object; Namespace object is not allowed in the chart.
     if 'Namespace' in kinds:
@@ -1240,6 +1209,224 @@ def check_license():
     app.logger.info("License check message:" + msg)
 
     return msg
+
+
+def parse_storage_isolation(annotation_value):
+    if annotation_value is None or annotation_value.strip() == "":
+        return None
+
+    try:
+        value = json.loads(annotation_value)
+    except ValueError as e:
+        raise ValueError("kubeplus.io/storage-isolation is not valid JSON: " + str(e))
+
+    if not isinstance(value, dict):
+        raise ValueError("kubeplus.io/storage-isolation must be a JSON object.")
+
+    allowed_fields = ["allowedClasses", "maxRequestGB", "maxClaims"]
+    for field in value:
+        if field not in allowed_fields:
+            raise ValueError("Unknown field in kubeplus.io/storage-isolation: " + field)
+
+    policy = {}
+
+    if "allowedClasses" in value:
+        classes = value["allowedClasses"]
+        if not isinstance(classes, list) or len(classes) == 0:
+            raise ValueError("allowedClasses must be a non-empty list of StorageClass names.")
+        allowed_classes = []
+        for name in classes:
+            # StorageClass names are DNS subdomain names. Checking this also keeps
+            # the name from changing the CEL expression in the admission policy.
+            if not isinstance(name, str) or len(name) > 253 or not re.match(r"^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$", name):
+                raise ValueError("Invalid StorageClass name in allowedClasses: " + json.dumps(name))
+            if name not in allowed_classes:
+                allowed_classes.append(name)
+        policy["allowedClasses"] = allowed_classes
+
+    for field in ["maxRequestGB", "maxClaims"]:
+        if field in value:
+            # bool is an int in Python; reject true/false explicitly.
+            if isinstance(value[field], bool) or not isinstance(value[field], int) or value[field] <= 0:
+                raise ValueError(field + " must be a positive integer.")
+            policy[field] = value[field]
+
+    return policy
+
+
+def build_storage_quota_hard(policy):
+    # With exactly one allowed class the caps are scoped to that class.
+    # Otherwise they apply to the Namespace as a whole; ResourceQuota has no key
+    # for a subset of classes, and the admission policy already restricts the
+    # Namespace to the allowed classes.
+    prefix = ""
+    classes = policy.get("allowedClasses", [])
+    if len(classes) == 1:
+        prefix = classes[0] + ".storageclass.storage.k8s.io/"
+
+    hard = {}
+    if "maxRequestGB" in policy:
+        hard[prefix + "requests.storage"] = str(policy["maxRequestGB"]) + "Gi"
+    if "maxClaims" in policy:
+        hard[prefix + "persistentvolumeclaims"] = str(policy["maxClaims"])
+    return hard
+
+
+def is_storage_quota_key(key):
+    storage_resources = ["requests.storage", "persistentvolumeclaims"]
+    if key in storage_resources:
+        return True
+    parts = key.split(".storageclass.storage.k8s.io/")
+    return len(parts) == 2 and parts[0] != "" and parts[1] in storage_resources
+
+
+def merge_storage_quota_hard(existing_hard, storage_hard):
+    # Keep the CPU and Memory entries; drop storage entries from the previous
+    # annotation value so that removing a cap does not leave a stale key behind.
+    merged = {}
+    if existing_hard:
+        for key, val in existing_hard.items():
+            if not is_storage_quota_key(key):
+                merged[key] = val
+    merged.update(storage_hard)
+    return merged
+
+
+def build_storage_resource_quota(name, namespace, hard):
+    resQuota = {}
+    resQuota["apiVersion"] = "v1"
+    resQuota["kind"] = "ResourceQuota"
+    resQuota["metadata"] = {"name": name, "namespace": namespace}
+    resQuota["spec"] = {"hard": hard}
+    return resQuota
+
+
+def build_storage_allowlist_policy(instance, namespace, allowed_classes):
+    name = "kubeplus-storageclass-allowlist-" + instance
+    class_list = ", ".join("'" + c + "'" for c in allowed_classes)
+
+    rule = {}
+    rule["apiGroups"] = [""]
+    rule["apiVersions"] = ["v1"]
+    rule["operations"] = ["CREATE", "UPDATE"]
+    rule["resources"] = ["persistentvolumeclaims"]
+
+    validation = {}
+    validation["expression"] = "has(object.spec.storageClassName) && object.spec.storageClassName in [" + class_list + "]"
+    validation["message"] = "StorageClass not allowed for KubePlus instance " + instance + ". Allowed: " + ", ".join(allowed_classes)
+
+    policy = {}
+    policy["apiVersion"] = "admissionregistration.k8s.io/v1"
+    policy["kind"] = "ValidatingAdmissionPolicy"
+    policy["metadata"] = {"name": name}
+    policySpec = {}
+    policySpec["failurePolicy"] = "Fail"
+    policySpec["matchConstraints"] = {"resourceRules": [rule]}
+    policySpec["validations"] = [validation]
+    policy["spec"] = policySpec
+
+    # The policy and binding are cluster-scoped. The binding limits the policy
+    # to the instance's Namespace.
+    binding = {}
+    binding["apiVersion"] = "admissionregistration.k8s.io/v1"
+    binding["kind"] = "ValidatingAdmissionPolicyBinding"
+    binding["metadata"] = {"name": name}
+    bindingSpec = {}
+    bindingSpec["policyName"] = name
+    bindingSpec["validationActions"] = ["Deny"]
+    bindingSpec["matchResources"] = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": namespace}}}
+    binding["spec"] = bindingSpec
+
+    return policy, binding
+
+
+# Translate the kubeplus.io/storage-isolation annotation of an instance into the
+# ResourceQuota entries and the ValidatingAdmissionPolicy + binding that enforce it.
+def build_storage_isolation_objects(annotation_value, instance, namespace):
+    objects = {"quota_hard": {}, "policy": None, "binding": None}
+
+    policy = parse_storage_isolation(annotation_value)
+    if policy is None:
+        return objects
+
+    objects["quota_hard"] = build_storage_quota_hard(policy)
+    if "allowedClasses" in policy:
+        objects["policy"], objects["binding"] = build_storage_allowlist_policy(instance, namespace, policy["allowedClasses"])
+
+    return objects
+
+
+def write_storage_object(obj, fileName):
+    filePath = os.getenv("HOME") + "/" + fileName
+    fp = open(filePath, "w")
+    fp.write(json.dumps(obj))
+    fp.close()
+    return filePath
+
+
+@app.route("/storage_isolation")
+def apply_storage_isolation():
+    app.logger.info("Inside apply_storage_isolation..")
+    namespace = request.args.get('namespace')
+    helmrelease = request.args.get('helmrelease')
+    instance = request.args.get('instance')
+    annotation = request.args.get('policy')
+
+    app.logger.info("Storage isolation details:" + namespace + " " + helmrelease + " " + instance + " " + str(annotation))
+
+    try:
+        objects = build_storage_isolation_objects(annotation, instance, namespace)
+    except ValueError as e:
+        app.logger.info("Error:" + str(e))
+        return str(e)
+
+    # dryrun only checks that the annotation is well formed.
+    if request.args.get('dryrun') == "true":
+        return ""
+
+    err_string = ""
+
+    # The instance's ResourceQuota is named after the Helm release. It exists
+    # only if CPU and Memory quota is defined for the Kind.
+    existing_hard = None
+    cmd = ["kubectl", "get", "resourcequota", helmrelease, "-n", namespace, "-o", "json"]
+    out, err = run_command(cmd)
+    quota_exists = "NotFound" not in err and out != ""
+    if quota_exists:
+        existing_hard = json.loads(out)["spec"].get("hard", {})
+
+    hard = merge_storage_quota_hard(existing_hard, objects["quota_hard"])
+    if hard != (existing_hard or {}):
+        if len(hard) == 0:
+            cmd = ["kubectl", "delete", "resourcequota", helmrelease, "-n", namespace]
+        else:
+            resQuota = build_storage_resource_quota(helmrelease, namespace, hard)
+            app.logger.info("Resource Quota:" + str(resQuota))
+            filePath = write_storage_object(resQuota, helmrelease + "-quota.json")
+            # replace instead of apply, so that entries no longer needed are removed.
+            if quota_exists:
+                cmd = ["kubectl", "replace", "-f", filePath]
+            else:
+                cmd = ["kubectl", "create", "-f", filePath]
+        out, err = run_command(cmd)
+        app.logger.info("Output:" + out)
+        app.logger.info("Error:" + err)
+        err_string = err_string + str(err)
+
+    policyName = "kubeplus-storageclass-allowlist-" + instance
+    if objects["policy"] is not None:
+        app.logger.info("Admission Policy:" + str(objects["policy"]))
+        policyPath = write_storage_object(objects["policy"], policyName + "-policy.json")
+        bindingPath = write_storage_object(objects["binding"], policyName + "-binding.json")
+        cmd = ["kubectl", "apply", "-f", policyPath, "-f", bindingPath]
+    else:
+        cmd = ["kubectl", "delete", "validatingadmissionpolicybinding,validatingadmissionpolicy", policyName, "--ignore-not-found"]
+    out, err = run_command(cmd)
+    app.logger.info("Output:" + out)
+    app.logger.info("Error:" + err)
+    err_string = err_string + str(err)
+
+    return err_string
 
 
 @app.route("/resource_quota")

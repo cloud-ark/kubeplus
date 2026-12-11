@@ -1,0 +1,9 @@
+apiVersion: platformapi.kubeplus/v1alpha1
+kind: HelloWorldService
+metadata:
+  name: hs1
+  annotations:
+    kubeplus.io/storage-isolation: '{"allowedClasses": ["standard"], "maxRequestGB": 10}'
+spec:
+  greeting: Hello hello hello
+  replicas: 1

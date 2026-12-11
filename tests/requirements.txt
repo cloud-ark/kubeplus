@@ -3,3 +3,4 @@ kubernetes
 bs4
 lxml
 Jinja2
+flask

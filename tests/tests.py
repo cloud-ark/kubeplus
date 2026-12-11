@@ -165,23 +165,6 @@ class TestKubePlus(unittest.TestCase):
         # print("Err:" + err)
         self.assertTrue('Namespace object is not allowed in the chart' in err)
 
-    def test_create_res_comp_for_chart_with_shared_storage(self):
-        if not TestKubePlus._is_kubeplus_running():
-            print("KubePlus is not running. Deploy KubePlus and then run tests")
-            sys.exit(0)
-
-        cmd = "kubectl create -f storage-class-fast.yaml"
-        TestKubePlus.run_command(cmd)
-
-        cmd = "kubectl create -f storage-isolation/wordpress-service-composition.yaml --kubeconfig=../kubeplus-saas-provider.json"
-        out, err = TestKubePlus.run_command(cmd)
-        # print("Out:" + out)
-        # print("Err:" + err)
-        self.assertTrue('Storage class with reclaim policy Retain not allowed' in err)
-
-        cmd = "kubectl delete -f storage-class-fast.yaml"
-        TestKubePlus.run_command(cmd)
-
     def test_create_res_comp_with_incomplete_resource_quota(self):
         if not TestKubePlus._is_kubeplus_running():
             print("KubePlus is not running. Deploy KubePlus and then run tests")
@@ -193,6 +176,103 @@ class TestKubePlus(unittest.TestCase):
         # print("Err:" + err)
         self.assertTrue(
             'If quota is specified, specify all four values: requests.cpu, requests.memory, limits.cpu, limits.memory' in err)
+
+    def test_storage_isolation_annotation(self):
+        provider = '../kubeplus-saas-provider.json'
+
+        # The manifests in storage-isolation can also be used to try these steps manually.
+        hs1_file = "storage-isolation/hs1.yaml"
+        hs_plain_file = "storage-isolation/hs-plain.yaml"
+        policy_cmd = "kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding kubeplus-storageclass-allowlist-hs1 -o name --ignore-not-found"
+        expression_cmd = "kubectl get validatingadmissionpolicy kubeplus-storageclass-allowlist-hs1 -o jsonpath='{.spec.validations[0].expression}'"
+        quota_cmd = "kubectl get resourcequota helloworldservice-hs1 -n hs1 -o json"
+
+        def apply_pvc(name, dryrun=""):
+            return TestKubePlus.run_command(f"kubectl apply -f storage-isolation/{name}.yaml {dryrun}")
+
+        def wait_for(run, check):
+            for _ in range(30):
+                out, err = run()
+                if check(out, err):
+                    break
+                time.sleep(2)
+            return out, err
+
+        self.setup_example_hello_world(hs1_file, provider)
+
+        try:
+            # An instance with a malformed annotation is rejected
+            out, err = TestKubePlus.run_command(f"kubectl create -f storage-isolation/hs-bad.yaml --kubeconfig={provider}")
+            self.assertTrue("maxRequestGB must be a positive integer" in err)
+
+            TestKubePlus.run_command(f"kubectl create -f {hs_plain_file} --kubeconfig={provider}")
+
+            # ResourceQuota entries are scoped to the single allowed StorageClass
+            out, err = wait_for(lambda: TestKubePlus.run_command(quota_cmd), lambda out, err: out != "")
+            self.assertNotEqual(out, "", "ResourceQuota not created: " + err)
+            hard = json.loads(out)["spec"]["hard"]
+            self.assertEqual(hard["standard.storageclass.storage.k8s.io/requests.storage"], "10Gi")
+
+            # A StorageClass outside the allow-list is rejected. A new policy takes a few seconds to be enforced.
+            wait_for(lambda: apply_pvc("pvc-wrong-class", "--dry-run=server"), lambda out, err: "StorageClass not allowed" in err)
+            out, err = apply_pvc("pvc-wrong-class")
+            self.assertTrue("StorageClass not allowed for KubePlus instance hs1" in err)
+
+            # A claim over maxRequestGB is rejected by the ResourceQuota
+            out, err = apply_pvc("pvc-too-big")
+            self.assertTrue("exceeded quota" in err)
+
+            out, err = apply_pvc("pvc-ok")
+            self.assertTrue("created" in out)
+
+            # An instance without the annotation gets no ResourceQuota and no policy
+            wait_for(lambda: TestKubePlus.run_command("kubectl get pods -n hs-plain"), lambda out, err: out != "")
+            out, err = TestKubePlus.run_command("kubectl get resourcequota -n hs-plain -o name")
+            self.assertEqual(out.strip(), "")
+            out, err = TestKubePlus.run_command("kubectl get validatingadmissionpolicy kubeplus-storageclass-allowlist-hs-plain -o name --ignore-not-found")
+            self.assertEqual(out.strip(), "")
+            TestKubePlus.run_command(f"kubectl delete -f {hs_plain_file} --kubeconfig={provider}")
+
+            # Only Provider can set or change the annotation; the default kubeconfig is not the Provider's.
+            out, err = TestKubePlus.run_command(f"kubectl create -f {hs1_file}")
+            self.assertTrue("annotation can only be set by Provider" in err)
+
+            cmd = "kubectl annotate helloworldservice hs1 kubeplus.io/storage-isolation-"
+            out, err = TestKubePlus.run_command(cmd)
+            self.assertTrue("annotation can only be set by Provider" in err)
+
+            # A change to the annotation by Provider is applied to the instance
+            annotate = f"kubectl annotate --overwrite helloworldservice hs1 --kubeconfig={provider} kubeplus.io/storage-isolation"
+            out, err = TestKubePlus.run_command(annotate + "='{\"maxRequestGB\": 0}'")
+            self.assertTrue("maxRequestGB must be a positive integer" in err)
+
+            # Adding a second allowed StorageClass updates the policy; the limits now apply to the namespace
+            TestKubePlus.run_command(annotate + "='{\"allowedClasses\": [\"standard\", \"fast\"], \"maxRequestGB\": 10}'")
+            out, err = wait_for(lambda: TestKubePlus.run_command(expression_cmd), lambda out, err: "'fast'" in out)
+            self.assertTrue("['standard', 'fast']" in out)
+            wait_for(lambda: apply_pvc("pvc-wrong-class", "--dry-run=server"), lambda out, err: "created" in out)
+            out, err = apply_pvc("pvc-wrong-class")
+            self.assertTrue("created" in out)
+            out, err = TestKubePlus.run_command(quota_cmd)
+            self.assertEqual(json.loads(out)["spec"]["hard"], {"requests.storage": "10Gi"})
+
+            TestKubePlus.run_command(annotate + "='{\"allowedClasses\": [\"standard\"], \"maxRequestGB\": 20}'")
+            out, err = wait_for(lambda: apply_pvc("pvc-too-big", "--dry-run=server"), lambda out, err: "created" in out)
+            self.assertTrue("created" in out)
+
+            # Removing the annotation removes the limits and the policy
+            TestKubePlus.run_command(annotate + "-")
+            out, err = wait_for(lambda: TestKubePlus.run_command(policy_cmd), lambda out, err: out.strip() == "")
+            self.assertEqual(out.strip(), "")
+            out, err = wait_for(lambda: TestKubePlus.run_command(quota_cmd), lambda out, err: "NotFound" in err)
+            self.assertTrue("NotFound" in err)
+        finally:
+            TestKubePlus.run_command(f"kubectl delete -f {hs_plain_file} --kubeconfig={provider} --ignore-not-found")
+            self.cleanup_example_hello_world(hs1_file, provider)
+
+        # The policy and binding are cluster-scoped; they are removed with the instance.
+        out, err = wait_for(lambda: TestKubePlus.run_command(policy_cmd), lambda out, err: out.strip() == "")
+        self.assertEqual(out.strip(), "")
 
     def test_license_plugin(self):
         if not TestKubePlus._is_kubeplus_running():

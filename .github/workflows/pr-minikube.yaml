@@ -122,6 +122,7 @@ jobs:
         source venv/bin/activate
         pip3 install -r requirements.txt
         python3 -m unittest -v tests
+        python3 -m unittest -v test_crd_registration_helper.TestStorageIsolation test_crd_registration_helper.TestStorageIsolationEndpoint
         deactivate
         cd ../..
         mv kubeplus $runner_dir

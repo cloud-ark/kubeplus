@@ -349,6 +349,11 @@ func deleteCRDInstances(request *restful.Request, response *restful.Response) {
 						cmdRunnerPod := getKubePlusPod()
 						_, op := executeExecCall(cmdRunnerPod, namespaceDeleteCmd)
 						fmt.Printf("kubectl delete ns o/p:%v\n", op)
+
+						// The storage isolation policy and binding are cluster-scoped, so they are not removed with the Namespace.
+						policyDeleteCmd := "./root/kubectl delete validatingadmissionpolicybinding,validatingadmissionpolicy kubeplus-storageclass-allowlist-" + objName + " --ignore-not-found"
+						_, op = executeExecCall(cmdRunnerPod, policyDeleteCmd)
+						fmt.Printf("kubectl delete storage isolation policy o/p:%v\n", op)
 					}
 				}()
 
@@ -808,12 +813,24 @@ func deployChart(request *restful.Request, response *restful.Response) {
 	labels := request.QueryParameter("labels")
 	sourceKind := request.QueryParameter("sourceKind")
 	sourceKindPlural := request.QueryParameter("sourceKindPlural")
+	storagePolicy := getStorageIsolationPolicy(platformWorkflowName, customresource)
 	if err != nil {
 		fmt.Printf("Error encountered in decoding overrides:%v\n", err)
 		fmt.Printf("Not continuing...")
 		response.Write([]byte(""))
 	}
 	dryrun := request.QueryParameter("dryrun")
+	if storagePolicy != "" {
+		// Reject a malformed annotation before the Namespace and Helm release are created.
+		errOp := applyStorageIsolation(namespace, "", customresource, storagePolicy, "true")
+		if errOp != "" {
+			response.Write([]byte(errOp))
+			return
+		}
+	}
+	if dryrun == "" {
+		reapplyStorageIsolation(platformWorkflowName, customresource, namespace, storagePolicy)
+	}
 	fmt.Printf("PlatformWorkflowName:%s\n", platformWorkflowName)
 	fmt.Printf("Custom Resource:%s\n", customresource)
 	fmt.Printf("Resource Composition:%s\n", platformWorkflowName)
@@ -953,13 +970,13 @@ func deployChart(request *restful.Request, response *restful.Response) {
 					// Install the Helm chart in the namespace that is created for that instance
 					helmInstallCmd := "helm install " + releaseName + " ./" + parsedChartName  + " -f " + overRidesFile + " -n " + targetNSName
 	  				fmt.Printf("ABC helm install cmd:%s\n", helmInstallCmd)
-					go runHelmInstallUpgrade(cmdRunnerPod, "install", helmInstallCmd, releaseName, kind, group, version, plural, customresource, crObjNamespace, targetNSName, cpu_req, cpu_lim, mem_req, mem_lim, sourceKind, sourceKindPlural)
+					go runHelmInstallUpgrade(cmdRunnerPod, "install", helmInstallCmd, releaseName, kind, group, version, plural, customresource, crObjNamespace, targetNSName, cpu_req, cpu_lim, mem_req, mem_lim, sourceKind, sourceKindPlural, storagePolicy)
 					}
 
 					if doHelmUpgrade {
 						helmUpgradeCmd := "helm upgrade " + releaseName + " ./" + parsedChartName  + " -f " + overRidesFile + " -n " + targetNSName
 	  					fmt.Printf("ABC helm upgrade cmd:%s\n", helmUpgradeCmd)
-						go runHelmInstallUpgrade(cmdRunnerPod, "upgrade", helmUpgradeCmd, releaseName, kind, group, version, plural, customresource, crObjNamespace, targetNSName, cpu_req, cpu_lim, mem_req, mem_lim, sourceKind, sourceKindPlural)
+						go runHelmInstallUpgrade(cmdRunnerPod, "upgrade", helmUpgradeCmd, releaseName, kind, group, version, plural, customresource, crObjNamespace, targetNSName, cpu_req, cpu_lim, mem_req, mem_lim, sourceKind, sourceKindPlural, storagePolicy)
 
 						//_, helmUpgradeOutput := executeExecCall(cmdRunnerPod, helmUpgradeCmd)
 						//fmt.Printf("Helm upgrade o/p:%v\n", helmUpgradeOutput)
@@ -1004,7 +1021,7 @@ func deployChart(request *restful.Request, response *restful.Response) {
 	response.Write([]byte(string("")))
 }
 
-func runHelmInstallUpgrade(cmdRunnerPod, cmd, helmInstallCmd, releaseNameInCmd, kind, group, version, plural, customresource, crObjNamespace, targetNSName, cpu_req, cpu_lim, mem_req, mem_lim, sourceKind, sourceKindPlural string) {
+func runHelmInstallUpgrade(cmdRunnerPod, cmd, helmInstallCmd, releaseNameInCmd, kind, group, version, plural, customresource, crObjNamespace, targetNSName, cpu_req, cpu_lim, mem_req, mem_lim, sourceKind, sourceKindPlural, storagePolicy string) {
 
 	ok, execOutput := executeExecCall(cmdRunnerPod, helmInstallCmd)
 	 			if ok {
@@ -1039,9 +1056,15 @@ func runHelmInstallUpgrade(cmdRunnerPod, cmd, helmInstallCmd, releaseNameInCmd, 
 						//statusToUpdate := releaseName + "\n" + notes
 						go updateStatus(kind, group, version, plural, customresource, crObjNamespace, targetNSName, releaseName, notes, sourceKind, sourceKindPlural)
 						if cmd == "install" {
-							if (cpu_req != "" && cpu_lim != "" && mem_req != "" && mem_lim != "") {
-								go createResourceQuota(targetNSName, releaseName, cpu_req, cpu_lim, mem_req, mem_lim)
-							}
+							// Storage isolation adds entries to the ResourceQuota, so it runs after the quota is created.
+							go func() {
+								if (cpu_req != "" && cpu_lim != "" && mem_req != "" && mem_lim != "") {
+									createResourceQuota(targetNSName, releaseName, cpu_req, cpu_lim, mem_req, mem_lim)
+								}
+								if storagePolicy != "" {
+									applyStorageIsolation(targetNSName, releaseName, customresource, storagePolicy, "")
+								}
+							}()
 							go createNetworkPolicy(targetNSName, releaseName)
 						}
 		 			}
@@ -1073,6 +1096,72 @@ func createResourceQuota(targetNS, helmRelease, cpu_req, cpu_lim, mem_req, mem_l
 	http.Get(url1)
 
 	fmt.Printf("After invoking /resource_quota")
+}
+
+// Returns the value of the kubeplus.io/storage-isolation annotation of the instance,
+// read from the request that the webhook saved.
+func getStorageIsolationPolicy(platformWorkflowName, customresource string) string {
+	rawBytes, err := os.ReadFile("/crdinstances/" + platformWorkflowName + "-" + customresource + ".raw")
+	if err != nil {
+		return ""
+	}
+	var instance struct {
+		Metadata struct {
+			Annotations map[string]string `json:"annotations"`
+		} `json:"metadata"`
+	}
+	json.Unmarshal(rawBytes, &instance)
+	return instance.Metadata.Annotations["kubeplus.io/storage-isolation"]
+}
+
+// Re-applies storage isolation if the annotation of an existing instance is being changed or removed.
+// The instance stored in the cluster still has the earlier value of the annotation.
+func reapplyStorageIsolation(platformWorkflowName, customresource, namespace, storagePolicy string) {
+	config, err := rest.InClusterConfig()
+	if err != nil {
+		return
+	}
+	sampleclientset := platformworkflowclientset.NewForConfigOrDie(config)
+	platformWorkflow, err := sampleclientset.WorkflowsV1alpha1().ResourceCompositions(KUBEPLUS_NAMESPACE).Get(context.Background(), platformWorkflowName, metav1.GetOptions{})
+	if err != nil {
+		return
+	}
+	resource := platformWorkflow.Spec.NewResource.Resource
+	res := schema.GroupVersionResource{Group: resource.Group, Version: resource.Version, Resource: resource.Plural}
+	obj, err := dynamicClient.Resource(res).Namespace(namespace).Get(context.Background(), customresource, metav1.GetOptions{})
+	if err != nil {
+		// The instance is being created; storage isolation is applied after the Helm release is installed.
+		return
+	}
+	if obj.GetAnnotations()["kubeplus.io/storage-isolation"] == storagePolicy {
+		return
+	}
+	targetNS := namespace
+	if namespace == KUBEPLUS_NAMESPACE {
+		targetNS = customresource
+	}
+	releaseName := strings.ToLower(resource.Kind) + "-" + customresource
+	go applyStorageIsolation(targetNS, releaseName, customresource, storagePolicy, "")
+}
+
+func applyStorageIsolation(targetNS, helmRelease, instance, storagePolicy, dryrun string) string {
+	fmt.Printf("Inside applyStorageIsolation...\n")
+
+	args := fmt.Sprintf("namespace=%s&helmrelease=%s&instance=%s&policy=%s&dryrun=%s",targetNS,helmRelease,instance,url.QueryEscape(storagePolicy),dryrun)
+	var url1 string
+	url1 = fmt.Sprintf("http://localhost:5005/storage_isolation?%s", args)
+	fmt.Printf("Url:%s\n", url1)
+
+	resp, err := http.Get(url1)
+	if err != nil {
+		fmt.Printf("Error:%v\n", err)
+		return err.Error()
+	}
+	defer resp.Body.Close()
+	body, _ := ioutil.ReadAll(resp.Body)
+
+	fmt.Printf("After invoking /storage_isolation:%s\n", string(body))
+	return string(body)
 }
 
 func createNetworkPolicy(targetNS, helmRelease string) {
