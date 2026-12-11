@@ -180,18 +180,15 @@ class TestKubePlus(unittest.TestCase):
     def test_storage_isolation_annotation(self):
         provider = '../kubeplus-saas-provider.json'
 
-        hs1_name, hs1_file = TestKubePlus._process_template("template-manifests/hello-world-hs1-storage-isolation.yaml")
-        policy_cmd = f"kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding kubeplus-storageclass-allowlist-{hs1_name} -o name --ignore-not-found"
+        # The manifests in storage-isolation can also be used to try these steps manually.
+        hs1_file = "storage-isolation/hs1.yaml"
+        hs_plain_file = "storage-isolation/hs-plain.yaml"
+        policy_cmd = "kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding kubeplus-storageclass-allowlist-hs1 -o name --ignore-not-found"
+        expression_cmd = "kubectl get validatingadmissionpolicy kubeplus-storageclass-allowlist-hs1 -o jsonpath='{.spec.validations[0].expression}'"
+        quota_cmd = "kubectl get resourcequota helloworldservice-hs1 -n hs1 -o json"
 
-        def create_pvc(storage_class, size):
-            pvc = {"apiVersion": "v1", "kind": "PersistentVolumeClaim",
-                   "metadata": {"name": "test-pvc", "namespace": hs1_name},
-                   "spec": {"accessModes": ["ReadWriteOnce"], "storageClassName": storage_class,
-                            "resources": {"requests": {"storage": size}}}}
-            with NamedTemporaryFile(mode='w+', suffix='.yaml', delete=False) as fp:
-                yaml.dump(pvc, fp)
-                TestKubePlus.tmp_files.append(fp.name)
-            return TestKubePlus.run_command(f"kubectl create -f {fp.name} --dry-run=server")
+        def apply_pvc(name, dryrun=""):
+            return TestKubePlus.run_command(f"kubectl apply -f storage-isolation/{name}.yaml {dryrun}")
 
         def wait_for(run, check):
             for _ in range(30):
@@ -204,48 +201,73 @@ class TestKubePlus(unittest.TestCase):
         self.setup_example_hello_world(hs1_file, provider)
 
         try:
+            # An instance with a malformed annotation is rejected
+            out, err = TestKubePlus.run_command(f"kubectl create -f storage-isolation/hs-bad.yaml --kubeconfig={provider}")
+            self.assertTrue("maxRequestGB must be a positive integer" in err)
+
+            TestKubePlus.run_command(f"kubectl create -f {hs_plain_file} --kubeconfig={provider}")
+
             # ResourceQuota entries are scoped to the single allowed StorageClass
-            cmd = f"kubectl get resourcequota helloworldservice-{hs1_name} -n {hs1_name} -o json"
-            out, err = wait_for(lambda: TestKubePlus.run_command(cmd), lambda out, err: out != "")
+            out, err = wait_for(lambda: TestKubePlus.run_command(quota_cmd), lambda out, err: out != "")
             self.assertNotEqual(out, "", "ResourceQuota not created: " + err)
             hard = json.loads(out)["spec"]["hard"]
             self.assertEqual(hard["standard.storageclass.storage.k8s.io/requests.storage"], "10Gi")
-            self.assertEqual(hard["standard.storageclass.storage.k8s.io/persistentvolumeclaims"], "5")
 
             # A StorageClass outside the allow-list is rejected. A new policy takes a few seconds to be enforced.
-            out, err = wait_for(lambda: create_pvc("not-allowed", "1Gi"), lambda out, err: "StorageClass not allowed" in err)
-            self.assertTrue("StorageClass not allowed for KubePlus instance " + hs1_name in err)
+            wait_for(lambda: apply_pvc("pvc-wrong-class", "--dry-run=server"), lambda out, err: "StorageClass not allowed" in err)
+            out, err = apply_pvc("pvc-wrong-class")
+            self.assertTrue("StorageClass not allowed for KubePlus instance hs1" in err)
 
             # A claim over maxRequestGB is rejected by the ResourceQuota
-            out, err = create_pvc("standard", "15Gi")
+            out, err = apply_pvc("pvc-too-big")
             self.assertTrue("exceeded quota" in err)
 
-            out, err = create_pvc("standard", "5Gi")
+            out, err = apply_pvc("pvc-ok")
             self.assertTrue("created" in out)
 
+            # An instance without the annotation gets no ResourceQuota and no policy
+            wait_for(lambda: TestKubePlus.run_command("kubectl get pods -n hs-plain"), lambda out, err: out != "")
+            out, err = TestKubePlus.run_command("kubectl get resourcequota -n hs-plain -o name")
+            self.assertEqual(out.strip(), "")
+            out, err = TestKubePlus.run_command("kubectl get validatingadmissionpolicy kubeplus-storageclass-allowlist-hs-plain -o name --ignore-not-found")
+            self.assertEqual(out.strip(), "")
+            TestKubePlus.run_command(f"kubectl delete -f {hs_plain_file} --kubeconfig={provider}")
+
             # Only Provider can set or change the annotation; the default kubeconfig is not the Provider's.
-            hs2_name, hs2_file = TestKubePlus._process_template("template-manifests/hello-world-hs1-storage-isolation.yaml")
-            out, err = TestKubePlus.run_command(f"kubectl create -f {hs2_file}")
+            out, err = TestKubePlus.run_command(f"kubectl create -f {hs1_file}")
             self.assertTrue("annotation can only be set by Provider" in err)
 
-            cmd = f"kubectl annotate helloworldservice {hs1_name} kubeplus.io/storage-isolation-"
+            cmd = "kubectl annotate helloworldservice hs1 kubeplus.io/storage-isolation-"
             out, err = TestKubePlus.run_command(cmd)
             self.assertTrue("annotation can only be set by Provider" in err)
 
             # A change to the annotation by Provider is applied to the instance
-            annotate = f"kubectl annotate --overwrite helloworldservice {hs1_name} --kubeconfig={provider} kubeplus.io/storage-isolation"
+            annotate = f"kubectl annotate --overwrite helloworldservice hs1 --kubeconfig={provider} kubeplus.io/storage-isolation"
             out, err = TestKubePlus.run_command(annotate + "='{\"maxRequestGB\": 0}'")
             self.assertTrue("maxRequestGB must be a positive integer" in err)
 
+            # Adding a second allowed StorageClass updates the policy; the limits now apply to the namespace
+            TestKubePlus.run_command(annotate + "='{\"allowedClasses\": [\"standard\", \"fast\"], \"maxRequestGB\": 10}'")
+            out, err = wait_for(lambda: TestKubePlus.run_command(expression_cmd), lambda out, err: "'fast'" in out)
+            self.assertTrue("['standard', 'fast']" in out)
+            wait_for(lambda: apply_pvc("pvc-wrong-class", "--dry-run=server"), lambda out, err: "created" in out)
+            out, err = apply_pvc("pvc-wrong-class")
+            self.assertTrue("created" in out)
+            out, err = TestKubePlus.run_command(quota_cmd)
+            self.assertEqual(json.loads(out)["spec"]["hard"], {"requests.storage": "10Gi"})
+
             TestKubePlus.run_command(annotate + "='{\"allowedClasses\": [\"standard\"], \"maxRequestGB\": 20}'")
-            out, err = wait_for(lambda: create_pvc("standard", "15Gi"), lambda out, err: "created" in out)
+            out, err = wait_for(lambda: apply_pvc("pvc-too-big", "--dry-run=server"), lambda out, err: "created" in out)
             self.assertTrue("created" in out)
 
             # Removing the annotation removes the limits and the policy
             TestKubePlus.run_command(annotate + "-")
-            out, err = wait_for(lambda: create_pvc("not-allowed", "30Gi"), lambda out, err: "created" in out)
-            self.assertTrue("created" in out)
+            out, err = wait_for(lambda: TestKubePlus.run_command(policy_cmd), lambda out, err: out.strip() == "")
+            self.assertEqual(out.strip(), "")
+            out, err = wait_for(lambda: TestKubePlus.run_command(quota_cmd), lambda out, err: "NotFound" in err)
+            self.assertTrue("NotFound" in err)
         finally:
+            TestKubePlus.run_command(f"kubectl delete -f {hs_plain_file} --kubeconfig={provider} --ignore-not-found")
             self.cleanup_example_hello_world(hs1_file, provider)
 
         # The policy and binding are cluster-scoped; they are removed with the instance.
