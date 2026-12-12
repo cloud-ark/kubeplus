@@ -1,66 +1,106 @@
-import sys
 import json
+import subprocess
+import sys
+
+GROUP = "platformapi.kubeplus"
+FMT = "{:<28} {:<10} {:<6} {:<25} {:<25} {:<25}"
+
+def resolve_resource(selector, available):
+    key = selector.lower()
+
+    # An exact resource name from the audit log works offline.
+    if key in available:
+        return key
+
+    # Last resort for irregular plurals: ask Kubernetes for the registered plural name.
+    try:
+        result = subprocess.run(
+            ["kubectl", "--request-timeout=3s", "get", "--raw",
+             f"/apis/{GROUP}/v1alpha1"],
+            capture_output=True, text=True, check=True, timeout=5,
+        )
+        for item in json.loads(result.stdout)["resources"]:
+            if "/" not in item["name"] and item["kind"].lower() == key:
+                return item["name"]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        pass
+
+    choices = ", ".join(sorted(available))
+    raise ValueError(f"Cannot resolve '{selector}'. Use an exact resource name: {choices}")
 
 
-def matches(event, kind, instance):
-	# Each request is logged in several stages; keep only the final one
-	if event.get('stage') != 'ResponseComplete':
-		return False
+def matches(event, instance, namespace):
+    if not isinstance(event, dict) or event.get("stage") != "ResponseComplete":
+        return False
 
-	ref = event.get('objectRef')
-	if not ref:
-		return False
+    ref = event.get("objectRef") or {}
+    if ref.get("apiGroup") != GROUP or not ref.get("resource"):
+        return False
+    if namespace and ref.get("namespace") != namespace:
+        return False
 
-	if ref.get('name') != instance:
-		return False
+    name = ref.get("name")
+    if not name and event.get("verb") == "create":
+        body = event.get("requestObject")
+        if isinstance(body, dict):
+            name = (body.get("metadata") or {}).get("name")
 
-	# Kind is optional. Audit logs use the plural lowercase resource name
-	# (e.g. "mysqlclusters"), so compare loosely against what the user typed.
-	if kind:
-		resource = ref.get('resource', '').lower()
-		k = kind.lower()
-		if resource not in (k, k + 's', k + 'es'):
-			return False
-
-	return True
+    return name == instance
 
 
-def show_audit(kind, instance, logfile):
-	# Table style follows appresources.py: uppercase header, fixed-width columns
-	fmt = "{:<28} {:<10} {:<6} {:<25} {:<25} {:<25}"
-	print(fmt.format("TIME", "VERB", "CODE", "NAMESPACE", "RESOURCE", "USER"))
+def show_audit(kind, instance, logfile, namespace=""):
+    rows = []
 
-	rows = []
-	with open(logfile) as f:
-		for line in f:
-			line = line.strip()
-			if not line:
-				continue
-			try:
-				event = json.loads(line)
-			except ValueError:
-				continue  # skip lines that aren't valid JSON
+    with open(logfile, encoding="utf-8") as stream:
+        for line in stream:
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
 
-			if not matches(event, kind, instance):
-				continue
+            if not matches(event, instance, namespace):
+                continue
 
-			ref = event.get('objectRef', {})
-			time = event.get('requestReceivedTimestamp', '')
-			verb = event.get('verb', '')
-			code = str(event.get('responseStatus', {}).get('code', ''))
-			namespace = ref.get('namespace', '')
-			resource = ref.get('resource', '')
-			user = event.get('user', {}).get('username', '')
-			rows.append((time, verb, code, namespace, resource, user))
+            ref = event["objectRef"]
+            rows.append((
+                event.get("requestReceivedTimestamp", ""),
+                event.get("verb", ""),
+                (event.get("responseStatus") or {}).get("code", ""),
+                ref.get("namespace", ""),
+                ref["resource"],
+                (event.get("user") or {}).get("username", ""),
+            ))
 
-	# The log is not guaranteed to be in time order. Timestamps are ISO 8601,
-	# so sorting them as text sorts them chronologically.
-	rows.sort(key=lambda r: r[0])
-	for row in rows:
-		print(fmt.format(*row))
+    if kind and rows:
+        resource = resolve_resource(kind, {row[4] for row in rows})
+        rows = [row for row in rows if row[4] == resource]
 
-if __name__ == '__main__':
-	kind = sys.argv[1]
-	instance = sys.argv[2]
-	logfile = sys.argv[3]
-	show_audit(kind, instance, logfile)
+    # Check before printing so different applications never share one history.
+    targets = {(row[3], row[4]) for row in rows}
+    if len(targets) > 1:
+        choices = ", ".join(f"{ns}/{res}" for ns, res in sorted(targets))
+        raise ValueError(
+            f"'{instance}' matches multiple targets: {choices}. "
+            "Specify the resource and/or -n NAMESPACE."
+        )
+
+    if not rows:
+        print(f"No matching actions found for '{instance}'.")
+        print(f"If you expected results, check that API server auditing is enabled and "
+              f"that its policy covers the {GROUP} API group.")
+        return
+
+    print(FMT.format("TIME", "VERB", "CODE", "NAMESPACE", "RESOURCE", "USER"))
+    # Strip the UTC suffix so whole seconds sort before their fractional seconds.
+    for row in sorted(rows, key=lambda item: item[0].rstrip("Z")):
+        print(FMT.format(*row))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) not in (4, 5):
+        sys.exit("Usage: audit.py KIND INSTANCE LOGFILE [NAMESPACE]")
+
+    try:
+        show_audit(*sys.argv[1:])
+    except (OSError, ValueError) as error:
+        sys.exit(f"kubectl audit: {error}")
