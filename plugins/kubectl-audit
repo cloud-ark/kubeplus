@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+#
+# Enable native Kubernetes auditing for KubePlus
+#
+# On a self-managed cluster, save this policy as /etc/kubernetes/audit-policy.yaml
+# on each control-plane node. If a policy already exists, insert these rules before
+# any broader matching rule. The first rule captures the instance name in the create
+# request body. The second records metadata for all other verbs in the KubePlus group.
+# apiVersion: audit.k8s.io/v1
+# kind: Policy
+# rules:
+#   - level: Request
+#     verbs: ["create"]
+#     resources: [{group: "platformapi.kubeplus"}]
+#   - level: Metadata
+#     resources: [{group: "platformapi.kubeplus"}]
+#
+# Set these kube-apiserver flags using your distribution's control-plane configuration.
+#   --audit-policy-file=/etc/kubernetes/audit-policy.yaml
+#   --audit-log-path=/var/log/kubernetes/audit/audit.log
+# For a containerized API server, mount the policy read-only and the host log directory
+# writable at those paths. Roll out the change to each API server. For stdout, use
+# --audit-log-path=-. See https://kubernetes.io/docs/tasks/debug/debug-cluster/audit/
+#
+# On managed clusters, enable API server audit logging in the provider's control-plane
+# settings and export the relevant Kubernetes audit events as JSON, one event per line.
+# Pass the resulting file to kubectl audit with -l.s
+
+usage() {
+    echo "NAME"
+    echo "        kubectl audit"
+    echo ""
+    echo "SYNOPSIS"
+    echo "        kubectl audit [<Kind>] <Instance> -l <Absolute path to audit log file> [-n <Namespace>]"
+    echo ""
+    echo "DESCRIPTION"
+    echo "        kubectl audit shows the actions (create/update/delete...) performed on an application instance,"
+    echo "        by reading the Kubernetes audit log."
+    echo "        Kind is optional. If given, only actions on that Kind are shown."
+    echo "        The -l option (path to the audit log file) is required."
+    echo "        The -n option is optional. If given, only actions in that namespace are shown."
+    echo ""
+    echo "        Cluster admin privileges are typically needed to access the Kubernetes audit log."
+    echo "        If you are not a cluster admin, ask your cluster administrator for the audit log file."
+}
+
+usage_error() {
+    echo "$1" >&2
+    echo "" >&2
+    usage >&2
+    exit 2
+}
+
+args=()
+logfile=""
+namespace=""
+
+while (( $# )); do
+    case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        -l|-n)
+            [[ -n ${2:-} && $2 != -* ]] || usage_error "Missing value for $1."
+            if [[ $1 == -l ]]; then
+                logfile=$2
+            else
+                namespace=$2
+            fi
+            shift 2
+            ;;
+        -*)
+            usage_error "Invalid option: $1"
+            ;;
+        *)
+            args+=("$1")
+            shift
+            ;;
+    esac
+done
+
+case ${#args[@]} in
+    1)
+        kind=""
+        instance=${args[0]}
+        ;;
+    2)
+        kind=${args[0]}
+        instance=${args[1]}
+        ;;
+    *)
+        usage
+        exit 2
+        ;;
+esac
+
+[[ -n $logfile ]] || usage_error "Audit log location not specified. Use -l <Absolute path to audit log file>."
+
+if [[ ! -f $logfile || ! -r $logfile ]]; then
+    echo "Audit log $logfile does not exist." >&2
+    exit 1
+fi
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || exit 1
+exec python3 "$script_dir/audit.py" "$kind" "$instance" "$logfile" "$namespace"
