@@ -1,0 +1,65 @@
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: {{ .Release.Name }}-pg
+spec:
+  runStrategy: Always
+  dataVolumeTemplates:
+    - metadata:
+        name: {{ .Release.Name }}-root
+      spec:
+        source:
+          registry:
+            url: docker://{{ .Values.image }}
+        storage:
+          resources:
+            requests:
+              storage: {{ .Values.diskSize }}
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}-pg
+    spec:
+      domain:
+        cpu:
+          cores: {{ .Values.cpu }}
+        resources:
+          requests:
+            memory: {{ .Values.memory }}
+        devices:
+          interfaces:
+            - name: default
+              masquerade: {}
+          disks:
+            - name: rootdisk
+              disk: { bus: virtio }
+            - name: cloudinit
+              disk: { bus: virtio }
+      networks:
+        - name: default
+          pod: {}
+      volumes:
+        - name: rootdisk
+          dataVolume:
+            name: {{ .Release.Name }}-root
+        - name: cloudinit
+          cloudInitNoCloud:
+            networkData: |
+              version: 2
+              ethernets:
+                nic0:
+                  match:
+                    name: "en*"
+                  dhcp4: true
+            userData: |
+              #cloud-config
+              password: {{ .Values.password }}
+              chpasswd: { expire: false }
+              ssh_pwauth: true
+              packages:
+                - postgresql
+              runcmd:
+                - sed -i "s/^#\?listen_addresses.*/listen_addresses = '*'/" /etc/postgresql/*/main/postgresql.conf
+                - echo "host all all 0.0.0.0/0 scram-sha-256" | tee -a /etc/postgresql/*/main/pg_hba.conf
+                - sudo -u postgres psql -c "ALTER USER postgres PASSWORD '{{ .Values.password }}';"
+                - systemctl restart postgresql
