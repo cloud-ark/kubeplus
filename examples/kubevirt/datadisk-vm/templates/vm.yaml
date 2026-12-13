@@ -1,0 +1,47 @@
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: {{ .Release.Name }}-vm
+spec:
+  runStrategy: Always
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}-vm
+    spec:
+      domain:
+        cpu:
+          cores: {{ .Values.cpu }}
+        resources:
+          requests:
+            memory: {{ .Values.memory }}
+        devices:
+          interfaces:
+            - name: default
+              masquerade: {}
+          disks:
+            - name: rootdisk
+              disk: { bus: virtio }
+            - name: datadisk
+              serial: datadisk
+              disk: { bus: virtio }
+            - name: cloudinit
+              disk: { bus: virtio }
+      networks:
+        - name: default
+          pod: {}
+      volumes:
+        - name: rootdisk
+          containerDisk:
+            image: {{ .Values.rootImage }}
+        - name: datadisk
+          dataVolume:
+            name: {{ .Release.Name }}-data
+        - name: cloudinit
+          cloudInitNoCloud:
+            userData: |
+              #!/bin/sh
+              mkdir -p /mnt/data
+              if mount /dev/vdb1 /mnt/data 2>/dev/null || mount /dev/vdb /mnt/data 2>/dev/null; then
+                echo "boot at $(date)" >> /mnt/data/boots.txt
+              fi
