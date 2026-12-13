@@ -1,0 +1,5 @@
+apiVersion: v2
+name: datadisk-vm
+description: A KubeVirt VM with a separate data disk imported through a DataVolume
+version: 0.1.0
+appVersion: "1.0"

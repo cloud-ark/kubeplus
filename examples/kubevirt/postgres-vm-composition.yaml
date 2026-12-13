@@ -1,0 +1,13 @@
+apiVersion: workflows.kubeplus/v1alpha1
+kind: ResourceComposition
+metadata:
+  name: postgres-vm-composition
+spec:
+  newResource:
+    resource:
+      kind: PostgresVMService
+      group: platformapi.kubeplus
+      version: v1alpha1
+      plural: postgresvmservices
+    chartURL: http://192.168.49.1:8000/postgres-vm-0.1.0.tgz?raw=true
+    chartName: postgres-vm

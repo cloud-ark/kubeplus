@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-pg
+spec:
+  selector:
+    app: {{ .Release.Name }}-pg
+  ports:
+    - port: 5432
+      targetPort: 5432

@@ -1,0 +1,7 @@
+cpu: 1
+memory: 1Gi
+# Start with cirros to validate the chart; switch to ubuntu for real Postgres
+#OLD IMAGE DO NOT USE: image: quay.io/kubevirt/cirros-container-disk-demo
+image: quay.io/containerdisks/ubuntu:22.04
+password: changeme
+diskSize: 8Gi

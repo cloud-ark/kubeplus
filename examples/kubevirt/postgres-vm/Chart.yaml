@@ -1,0 +1,5 @@
+apiVersion: v2
+name: postgres-vm
+description: PostgreSQL running inside a KubeVirt VM
+version: 0.1.0
+appVersion: "1.0"

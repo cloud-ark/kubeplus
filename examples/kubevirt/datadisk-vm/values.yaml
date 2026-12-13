@@ -1,0 +1,5 @@
+cpu: 1
+memory: 512Mi
+dataDiskSize: 2Gi
+rootImage: quay.io/kubevirt/cirros-container-disk-demo
+dataImage: quay.io/kubevirt/cirros-container-disk-demo

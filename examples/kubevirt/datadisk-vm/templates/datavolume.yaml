@@ -1,0 +1,12 @@
+apiVersion: cdi.kubevirt.io/v1beta1
+kind: DataVolume
+metadata:
+  name: {{ .Release.Name }}-data
+spec:
+  source:
+    registry:
+      url: docker://{{ .Values.dataImage }}
+  storage:
+    resources:
+      requests:
+        storage: {{ .Values.dataDiskSize }}
