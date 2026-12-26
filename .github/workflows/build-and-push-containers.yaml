@@ -42,7 +42,7 @@ jobs:
           file: ./deploy/Dockerfile.cleanup
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: gcr.io/cloudark-kubeplus/kubeplus/delete-kubeplus-resources:${{ env.cleanup_version }}
+          tags: gcr.io/cloudark-kubeplus/delete-kubeplus-resources:${{ env.cleanup_version }}
 
 #     helm pod
       - name: get latest version of helm-pod
@@ -68,7 +68,7 @@ jobs:
           file: ./platform-operator/helm-pod/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: gcr.io/cloudark-kubeplus/kubeplus/helm-pod:${{ env.helm_pod_version }}
+          tags: gcr.io/cloudark-kubeplus/helm-pod:${{ env.helm_pod_version }}
 
 #     Mutating webhook
       - name: Get latest version of mutating-webhook
@@ -95,7 +95,7 @@ jobs:
           file: ./mutating-webhook/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: gcr.io/cloudark-kubeplus/kubeplus/mutating-webhook:${{ env.mutating_webhook_version }}
+          tags: gcr.io/cloudark-kubeplus/mutating-webhook:${{ env.mutating_webhook_version }}
 
 #     platform operator
       - name: Get latest version of platform-operator
@@ -121,7 +121,7 @@ jobs:
           file: ./platform-operator/artifacts/deployment/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: gcr.io/cloudark-kubeplus/kubeplus/platform-operator:${{ env.platform_operator_version }}
+          tags: gcr.io/cloudark-kubeplus/platform-operator:${{ env.platform_operator_version }}
 
 #     consumerui
       - name: Get latest version of consumerui
@@ -136,7 +136,7 @@ jobs:
           file: ./consumerui/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: gcr.io/cloudark-kubeplus/kubeplus/consumerui:${{ env.consumerui_version }}
+          tags: gcr.io/cloudark-kubeplus/consumerui:${{ env.consumerui_version }}
             
 #     webhook tls getter
       - name: Get latest version of webhook-tls-getter
@@ -151,7 +151,7 @@ jobs:
           file: ./deploy/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: gcr.io/cloudark-kubeplus/kubeplus/webhook-tls-getter:${{ env.webhook_tls_getter_version }}
+          tags: gcr.io/cloudark-kubeplus/webhook-tls-getter:${{ env.webhook_tls_getter_version }}
 
             
 

@@ -1,6 +1,8 @@
 # Use a minimal base image
 FROM ubuntu:20.04
 
+ARG TARGETARCH
+
 # Set environment variables for non-interactive installs and paths
 ENV DEBIAN_FRONTEND=noninteractive \
     KUBEPLUS_HOME=/root
@@ -24,7 +26,7 @@ RUN apt-get update -y && apt-get install -y --no-install-recommends \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Install kubectl
-RUN curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" && \
+RUN curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/${TARGETARCH}/kubectl" && \
     install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl && \
     rm kubectl
 
