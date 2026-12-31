@@ -4,6 +4,8 @@
 FROM registry.redhat.io/ubi7
 MAINTAINER NAME <devdatta@cloudark.io>
 
+ARG TARGETARCH
+
 USER root
 
 ### Required Atomic/OpenShift Labels - https://github.com/projectatomic/ContainerApplicationGenericLabels
@@ -33,7 +35,7 @@ RUN REPOLIST=ubi-7,ubi-7-optional \
 
 ADD webhook-create-signed-cert-new.sh /
 
-RUN curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+RUN curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/${TARGETARCH}/kubectl"
 RUN install -o root -g root -m 0755 kubectl bin/kubectl
 RUN cp bin/kubectl /root/kubectl
 RUN chmod +x /root/kubectl && chmod +x /bin/kubectl

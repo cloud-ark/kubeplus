@@ -1,0 +1,155 @@
+name: Build and Push KubePlus containers
+
+on:
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build-and-push-containers:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE_PREFIX: gcr.io/cloudark-kubeplus
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Authenticate to Google Cloud
+        if: github.event_name != 'pull_request'
+        id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          token_format: access_token
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Log in to GCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: gcr.io
+          username: oauth2accesstoken
+          password: ${{ steps.auth.outputs.access_token }}
+
+      - name: Read image versions from values.yaml
+        run: |
+          VALS=deploy/kubeplus-chart/values.yaml
+          tag() { grep "^$1:" "$VALS" | awk -F: '{print $NF}' | tr -d ' \r'; }
+          echo "cleanup_version=$(tag RESOURCE_CLEANER)" >> "$GITHUB_ENV"
+          echo "helm_pod_version=$(tag HELMER)" >> "$GITHUB_ENV"
+          echo "mutating_webhook_version=$(tag MUTATING_WEBHOOK)" >> "$GITHUB_ENV"
+          echo "platform_operator_version=$(tag PLATFORM_OPERATOR)" >> "$GITHUB_ENV"
+          echo "consumerui_version=$(tag CONSUMERUI)" >> "$GITHUB_ENV"
+          echo "webhook_tls_getter_version=$(tag WEBHOOK_INIT_CONTAINER)" >> "$GITHUB_ENV"
+          echo "crd_registration_helper_version=$(tag CRD_REGISTRATION_HELPER)" >> "$GITHUB_ENV"
+
+      - name: Build and Push cleanup
+        uses: docker/build-push-action@v6
+        with:
+          context: ./deploy
+          file: ./deploy/Dockerfile.cleanup
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ env.IMAGE_PREFIX }}/delete-kubeplus-resources:${{ env.cleanup_version }}
+
+      - name: Compile GO binaries (helm-pod)
+        working-directory: ./platform-operator/helm-pod
+        env:
+          GO111MODULE: "on"
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOFLAGS: "-mod=mod"
+        run: |
+          GOARCH=amd64 go build -a -installsuffix cgo -o helm-pod-amd64 .
+          GOARCH=arm64 go build -a -installsuffix cgo -o helm-pod-arm64 .
+
+      - name: Build and Push helm-pod
+        uses: docker/build-push-action@v6
+        with:
+          context: ./platform-operator/helm-pod
+          file: ./platform-operator/helm-pod/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ env.IMAGE_PREFIX }}/helm-pod:${{ env.helm_pod_version }}
+
+      - name: Compile Go binaries (mutating-webhook)
+        working-directory: ./mutating-webhook
+        env:
+          GO111MODULE: "on"
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOFLAGS: "-mod=mod"
+        run: |
+          GOARCH=amd64 go build -a -installsuffix cgo -o crd-hook-amd64 .
+          GOARCH=arm64 go build -a -installsuffix cgo -o crd-hook-arm64 .
+
+      - name: Build and Push mutating-webhook
+        uses: docker/build-push-action@v6
+        with:
+          context: ./mutating-webhook
+          file: ./mutating-webhook/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ env.IMAGE_PREFIX }}/pac-mutating-admission-webhook:${{ env.mutating_webhook_version }}
+
+      - name: Compile platform-operator binaries
+        working-directory: ./platform-operator
+        env:
+          GO111MODULE: "on"
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOFLAGS: "-mod=mod"
+        run: |
+          GOARCH=amd64 go build -a -installsuffix cgo -o platform-operator-amd64 .
+          GOARCH=arm64 go build -a -installsuffix cgo -o platform-operator-arm64 .
+
+      - name: Build and Push platform-operator
+        uses: docker/build-push-action@v6
+        with:
+          context: ./platform-operator
+          file: ./platform-operator/artifacts/deployment/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ env.IMAGE_PREFIX }}/platform-operator:${{ env.platform_operator_version }}
+
+      - name: Build and Push consumerui
+        uses: docker/build-push-action@v6
+        with:
+          context: ./consumerui
+          file: ./consumerui/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ env.IMAGE_PREFIX }}/consumerui:${{ env.consumerui_version }}
+
+      - name: Build and Push webhook-tls-getter
+        uses: docker/build-push-action@v6
+        with:
+          context: ./deploy
+          file: ./deploy/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ env.IMAGE_PREFIX }}/webhook-tls-getter:${{ env.webhook_tls_getter_version }}
+
+      - name: Build and Push crd-registration-helper
+        uses: docker/build-push-action@v6
+        with:
+          context: ./deploy
+          file: ./deploy/Dockerfile.crd-registration-helper
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ env.IMAGE_PREFIX }}/crd-registration-helper:${{ env.crd_registration_helper_version }}
