@@ -38,6 +38,8 @@ RUN wget https://github.com/cloud-ark/kubeplus/raw/master/kubeplus-kubectl-plugi
     tar -xzf kubeplus-kubectl-plugins.tar.gz && \
     mv plugins/* /usr/local/bin/ && \
     rm -rf kubeplus-kubectl-plugins.tar.gz kubeplus-kubectl-plugins.tar
+COPY kubediscovery-linux-${TARGETARCH} /usr/local/bin/kubediscovery-linux
+RUN chmod +x /usr/local/bin/kubediscovery-linux
 
 # Add application source files
 WORKDIR /root

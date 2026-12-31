@@ -2,8 +2,10 @@ FROM ubuntu:22.04
 ARG TARGETARCH                                   
 USER root
 #COPY kubectl /root/
-COPY helm-pod-${TARGETARCH} /root/helm-pod       
+COPY helm-pod-${TARGETARCH} /root/helm-pod
 RUN apt-get update && apt-get install wget curl vim python3 -y && mkdir /.helm && mkdir -p /.helm/repository && mkdir /.helm/repository/cache && mkdir -p /.helm/cache/archive && mkdir -p /.helm/cache/plugins && wget https://github.com/cloud-ark/kubeplus/raw/master/kubeplus-kubectl-plugins.tar.gz && gunzip kubeplus-kubectl-plugins.tar.gz && tar -xvf kubeplus-kubectl-plugins.tar && cp -r /plugins/* bin/
+COPY kubediscovery-linux-${TARGETARCH} /bin/kubediscovery-linux
+RUN chmod +x /bin/kubediscovery-linux
 RUN curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/${TARGETARCH}/kubectl"
 RUN install -o root -g root -m 0755 kubectl bin/kubectl
 RUN cp bin/kubectl /root/kubectl
